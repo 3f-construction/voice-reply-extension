@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gmail Voice Reply",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Speak your intent in Gmail and stream an on-tone Claude draft directly into your reply.",
   "permissions": [
     "storage"

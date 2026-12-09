@@ -11,19 +11,22 @@
   let cachedLang = 'en-US';
   let cachedTokenBudget = 12000;
   let cachedUserName = '';
+  let cachedHasProxy = false;
 
   async function refreshRuntimePrefs() {
     try {
       const prefs = await chrome.storage.sync.get({
         speechLang: 'en-US',
         tokenBudget: 12000,
-        userName: ''
+        userName: '',
+        proxyUrl: ''
       });
       cachedLang = prefs.speechLang || 'en-US';
       cachedTokenBudget = Number(prefs.tokenBudget) || 12000;
       cachedUserName = (prefs.userName || '').trim();
+      cachedHasProxy = Boolean((prefs.proxyUrl || '').trim());
       for (const session of activeSessions) {
-        session.updateLanguage(cachedLang);
+        session.updateRuntimePrefs(cachedLang, cachedHasProxy);
       }
     } catch {
       // Ignore storage read errors during extension reload
@@ -35,8 +38,9 @@
     if (changes.speechLang) cachedLang = changes.speechLang.newValue || 'en-US';
     if (changes.tokenBudget) cachedTokenBudget = Number(changes.tokenBudget.newValue) || 12000;
     if (changes.userName) cachedUserName = (changes.userName.newValue || '').trim();
+    if (changes.proxyUrl) cachedHasProxy = Boolean((changes.proxyUrl.newValue || '').trim());
     for (const session of activeSessions) {
-      session.updateLanguage(cachedLang);
+      session.updateRuntimePrefs(cachedLang, cachedHasProxy);
     }
   });
 
@@ -90,6 +94,7 @@
 
       this.speech = new GVR.SpeechController({
         lang: cachedLang,
+        mode: cachedHasProxy ? 'proxy' : 'web_speech',
         onStateChange: (state) => this.handleSpeechState(state),
         onTranscript: (finalText, interimText) => {
           this.toolbar.setTranscript(finalText, interimText);
@@ -100,19 +105,77 @@
       if (!this.speech.isSupported()) {
         this.toolbar.disableMicUnsupported();
         this.toolbar.setStatus('error', 'Unsupported');
-        this.toolbar.showError('Chrome or Edge Web Speech API is required for voice capture.');
+        this.toolbar.showError(
+          cachedHasProxy
+            ? 'Microphone recording is unavailable in this browser.'
+            : 'Configure a Backend Proxy URL in Options (or use Chrome/Edge) for voice capture.'
+        );
       }
     }
 
+    findMountPoint() {
+      let anchor = this.composeBody;
+      let candidate = this.composeBody.parentElement;
+
+      // Climb out of Gmail's internal editor wrappers (.Ar.Au, .Ap, positioned/grid/row-flex
+      // containers) so the toolbar sits above the compose area instead of overlapping
+      // Gmail's cursor and "Press / for Help me write" overlay.
+      for (let depth = 0; depth < 6 && candidate; depth++) {
+        const tag = candidate.tagName;
+        if (tag === 'BODY' || tag === 'FORM' || tag === 'TR' || tag === 'TBODY' || tag === 'TABLE') {
+          break;
+        }
+
+        if (
+          candidate.querySelector(GVR.SELECTORS.replyTypeButton) ||
+          candidate.querySelector('input[name="subjectbox"]') ||
+          candidate.querySelector('div[role="button"][data-tooltip*="Send" i]')
+        ) {
+          break;
+        }
+
+        const parentOfCandidate = candidate.parentElement;
+        if (!parentOfCandidate) break;
+        const parentTag = parentOfCandidate.tagName;
+        if (parentTag === 'TR' || parentTag === 'TBODY' || parentTag === 'TABLE') {
+          break;
+        }
+
+        const isKnownEditorWrapper =
+          candidate.classList.contains('Ar') ||
+          candidate.classList.contains('Au') ||
+          candidate.classList.contains('Ap') ||
+          candidate.classList.contains('Am');
+
+        const style = window.getComputedStyle(candidate);
+        const isStackingOrRowWrapper =
+          style.position === 'relative' ||
+          style.display === 'grid' ||
+          style.display === 'inline-grid' ||
+          (style.display === 'flex' && style.flexDirection.startsWith('row'));
+
+        if (isKnownEditorWrapper || isStackingOrRowWrapper) {
+          anchor = candidate;
+          candidate = parentOfCandidate;
+          continue;
+        }
+
+        break;
+      }
+
+      return { parent: anchor.parentElement, beforeNode: anchor };
+    }
+
     mount() {
-      const parent = this.composeBody.parentElement;
+      const { parent, beforeNode } = this.findMountPoint();
       if (!parent) return false;
-      parent.insertBefore(this.toolbar.getElement(), this.composeBody);
+      parent.insertBefore(this.toolbar.getElement(), beforeNode);
       return true;
     }
 
-    updateLanguage(lang) {
+    updateRuntimePrefs(lang, hasProxy) {
       this.speech.setLanguage(lang);
+      this.speech.setMode(hasProxy ? 'proxy' : 'web_speech');
     }
 
     handleToggleMic() {
@@ -146,7 +209,8 @@
       this.toolbar.setListening(false);
       this.toolbar.setStatus('error', code === 'NO_SPEECH' ? 'No speech' : 'Error');
       this.toolbar.showError(message, {
-        showRetry: code === 'MIC_BLOCKED' || code === 'SPEECH_NETWORK' || code === 'AUDIO_CAPTURE',
+        showOptions: code === 'AUTH_ERROR' || code === 'NO_PROXY' || code === 'SPEECH_NETWORK',
+        showRetry: code !== 'AUTH_ERROR' && code !== 'NO_PROXY' && code !== 'NO_SPEECH',
         retryHandler: () => this.handleToggleMic()
       });
     }

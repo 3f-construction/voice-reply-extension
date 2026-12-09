@@ -11,10 +11,12 @@
   const TOOLBAR_CSS = `
     :host {
       display: block;
+      position: relative;
+      z-index: 2;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
       font-size: 13px;
       color: #1f2937;
-      margin: 0 0 8px 0;
+      margin: 4px 0 10px 0;
     }
     .vr-shell {
       background: #f8fafc;
@@ -323,6 +325,15 @@
       this.errorBox.append(this.errorText, this.errorActions);
 
       shell.append(row, this.transcriptWrap, this.errorBox);
+
+      // Prevent Gmail's compose focus handlers and global keyboard shortcuts from
+      // intercepting clicks/keystrokes inside our Shadow DOM toolbar & textarea.
+      for (const evtName of ['keydown', 'keyup', 'keypress', 'mousedown', 'pointerdown', 'click', 'focusin']) {
+        shell.addEventListener(evtName, (event) => {
+          event.stopPropagation();
+        });
+      }
+
       this.shadow.append(shell);
     }
 

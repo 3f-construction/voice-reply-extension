@@ -10,8 +10,10 @@ import { authenticateRequest, buildCorsHeaders } from './auth.js';
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
 const DEFAULT_MODEL = 'claude-sonnet-4-5';
+const DEFAULT_WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo';
 const DEFAULT_MAX_TOKENS_CAP = 2048;
 const DEFAULT_MAX_BODY_BYTES = 512_000; // 512 KB
+const DEFAULT_MAX_AUDIO_BYTES = 10_000_000; // 10 MB
 
 function jsonResponse(payload, status, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
@@ -191,6 +193,110 @@ async function handleDraft(request, env, corsHeaders, fetchImpl) {
   });
 }
 
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function extractIsoLanguage(rawLang) {
+  if (typeof rawLang !== 'string') return '';
+  const primary = rawLang.trim().split(/[-_]/)[0].toLowerCase();
+  return /^[a-z]{2,3}$/.test(primary) ? primary : '';
+}
+
+async function handleTranscribe(request, env, corsHeaders) {
+  const auth = await authenticateRequest(request, env);
+  if (!auth.ok) {
+    return errorResponse(auth.status, auth.code, auth.message, corsHeaders);
+  }
+
+  if (!env.AI || typeof env.AI.run !== 'function') {
+    return errorResponse(
+      503,
+      'SERVER_MISCONFIGURED',
+      'Cloudflare Workers AI binding (AI) is not configured on the proxy.',
+      corsHeaders
+    );
+  }
+
+  const maxAudioBytes = Math.max(256_000, Number(env.MAX_AUDIO_BYTES) || DEFAULT_MAX_AUDIO_BYTES);
+  const contentType = (request.headers.get('content-type') || '').toLowerCase();
+
+  let audioBase64 = '';
+  let language = '';
+
+  if (contentType.includes('application/json')) {
+    // Base64 expands binary size by ~4/3
+    const maxJsonBytes = Math.ceil((maxAudioBytes * 4) / 3) + 4096;
+    const parsed = await readJsonWithSizeLimit(request, maxJsonBytes);
+    if (!parsed.ok) {
+      return errorResponse(parsed.status, 'INVALID_REQUEST', parsed.message, corsHeaders);
+    }
+
+    const rawAudio = typeof parsed.data?.audio === 'string' ? parsed.data.audio.trim() : '';
+    const commaIdx = rawAudio.indexOf(',');
+    audioBase64 =
+      rawAudio.startsWith('data:') && commaIdx !== -1 ? rawAudio.slice(commaIdx + 1).trim() : rawAudio;
+
+    if (!audioBase64) {
+      return errorResponse(400, 'INVALID_REQUEST', '`audio` must be a non-empty base64 string.', corsHeaders);
+    }
+
+    // Approximate decoded byte size
+    const estimatedBytes = Math.floor((audioBase64.length * 3) / 4);
+    if (estimatedBytes > maxAudioBytes) {
+      return errorResponse(413, 'INVALID_REQUEST', 'Audio recording is too large.', corsHeaders);
+    }
+
+    language = extractIsoLanguage(parsed.data?.language);
+  } else {
+    const contentLength = Number(request.headers.get('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > maxAudioBytes) {
+      return errorResponse(413, 'INVALID_REQUEST', 'Audio recording is too large.', corsHeaders);
+    }
+
+    const buffer = await request.arrayBuffer();
+    if (buffer.byteLength === 0) {
+      return errorResponse(400, 'INVALID_REQUEST', 'Audio request body is empty.', corsHeaders);
+    }
+    if (buffer.byteLength > maxAudioBytes) {
+      return errorResponse(413, 'INVALID_REQUEST', 'Audio recording is too large.', corsHeaders);
+    }
+
+    audioBase64 = arrayBufferToBase64(buffer);
+    const url = new URL(request.url);
+    language = extractIsoLanguage(url.searchParams.get('language') || url.searchParams.get('lang') || '');
+  }
+
+  const whisperModel = (env.WHISPER_MODEL || DEFAULT_WHISPER_MODEL).trim();
+  const aiInput = {
+    audio: audioBase64,
+    task: 'transcribe'
+  };
+  if (language) {
+    aiInput.language = language;
+  }
+
+  try {
+    const result = await env.AI.run(whisperModel, aiInput);
+    const text = typeof result?.text === 'string' ? result.text.trim() : '';
+    return jsonResponse({ ok: true, text }, 200, corsHeaders);
+  } catch (err) {
+    return errorResponse(
+      502,
+      'TRANSCRIPTION_ERROR',
+      err?.message || 'Speech transcription failed on the proxy.',
+      corsHeaders
+    );
+  }
+}
+
 export function createWorkerHandler(fetchImpl = fetch) {
   return {
     async fetch(request, env) {
@@ -215,6 +321,10 @@ export function createWorkerHandler(fetchImpl = fetch) {
 
       if (request.method === 'POST' && url.pathname === '/draft') {
         return handleDraft(request, env, corsHeaders, fetchImpl);
+      }
+
+      if (request.method === 'POST' && url.pathname === '/transcribe') {
+        return handleTranscribe(request, env, corsHeaders);
       }
 
       return errorResponse(404, 'NOT_FOUND', 'Route not found.', corsHeaders);

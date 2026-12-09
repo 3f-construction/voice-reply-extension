@@ -1,5 +1,8 @@
 /**
- * Web Speech API controller with ~60s continuous restart loop, silence & max-duration caps (Spec v1.2, Section 3 & Dev Note F).
+ * Speech capture controller supporting two modes:
+ *  - 'proxy': MediaRecorder audio capture transcribed via the Cloudflare Worker (/transcribe -> Whisper).
+ *    Works in ALL Chromium browsers (Brave, Arc, Vivaldi, Chrome, Edge) with no Google Speech dependency.
+ *  - 'web_speech': Browser Web Speech API fallback when running without a proxy (Chrome / Edge).
  */
 
 (() => {
@@ -7,10 +10,46 @@
 
   const SILENCE_TIMEOUT_MS = 10_000;
   const MAX_DURATION_MS = 180_000; // 3 minutes
+  const PREFERRED_MIME_TYPES = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4'
+  ];
+
+  function pickRecorderMimeType() {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+      return '';
+    }
+    for (const type of PREFERRED_MIME_TYPES) {
+      if (MediaRecorder.isTypeSupported(type)) return type;
+    }
+    return '';
+  }
+
+  function formatDuration(seconds) {
+    const mins = Math.floor(seconds / 60);
+    const secs = String(seconds % 60).padStart(2, '0');
+    return `${mins}:${secs}`;
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = result.indexOf(',');
+        resolve(commaIdx !== -1 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('Failed to encode audio recording.'));
+      reader.readAsDataURL(blob);
+    });
+  }
 
   GVR.SpeechController = class SpeechController {
-    constructor({ lang = 'en-US', onStateChange, onTranscript, onError }) {
+    constructor({ lang = 'en-US', mode = 'web_speech', onStateChange, onTranscript, onError }) {
       this.lang = lang;
+      this.mode = mode === 'proxy' ? 'proxy' : 'web_speech';
       this.onStateChange = onStateChange;
       this.onTranscript = onTranscript;
       this.onError = onError;
@@ -20,17 +59,40 @@
       this.permissionState = 'prompt';
       this.isListening = false;
       this.userStopped = false;
+
+      // Web Speech state
       this.recognition = null;
       this.finalSegments = [];
       this.interimText = '';
+
+      // Proxy MediaRecorder state
+      this.mediaStream = null;
+      this.mediaRecorder = null;
+      this.audioChunks = [];
+      this.recordTickTimer = null;
+      this.recordStartedAt = 0;
+      this.transcribeSessionId = 0;
+
+      // Timers
       this.silenceTimer = null;
       this.maxDurationTimer = null;
 
       this.initPermissionWatcher();
     }
 
+    isProxyMediaSupported() {
+      return Boolean(navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined');
+    }
+
     isSupported() {
+      if (this.mode === 'proxy') {
+        return this.isProxyMediaSupported();
+      }
       return Boolean(this.SpeechRecognitionCtor);
+    }
+
+    setMode(mode) {
+      this.mode = mode === 'proxy' ? 'proxy' : 'web_speech';
     }
 
     setLanguage(lang) {
@@ -59,6 +121,23 @@
         clearTimeout(this.maxDurationTimer);
         this.maxDurationTimer = null;
       }
+      if (this.recordTickTimer) {
+        clearInterval(this.recordTickTimer);
+        this.recordTickTimer = null;
+      }
+    }
+
+    stopMediaTracks() {
+      if (this.mediaStream) {
+        for (const track of this.mediaStream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // Ignore track stop errors
+          }
+        }
+        this.mediaStream = null;
+      }
     }
 
     resetSilenceTimer() {
@@ -75,14 +154,18 @@
      */
     start(existingTranscript = '') {
       if (!this.isSupported()) {
-        this.onError?.('UNSUPPORTED', 'Chrome or Edge Web Speech API is required for voice capture.');
+        const msg =
+          this.mode === 'proxy'
+            ? 'Microphone recording (MediaRecorder) is unavailable in this browser.'
+            : 'Chrome or Edge Web Speech API is required for voice capture without a proxy.';
+        this.onError?.('UNSUPPORTED', msg);
         return false;
       }
 
       if (this.permissionState === 'denied') {
         this.onError?.(
           'MIC_BLOCKED',
-          'Microphone access is blocked for mail.google.com. Click the site settings icon in Chrome\'s address bar to allow the microphone, then click Retry.'
+          "Microphone access is blocked for mail.google.com. Click the site settings icon in your browser's address bar to allow the microphone, then click Retry."
         );
         return false;
       }
@@ -99,13 +182,156 @@
         }
       }, MAX_DURATION_MS);
 
-      this.resetSilenceTimer();
       this.onStateChange?.('listening');
 
-      return this.launchInstance();
+      if (this.mode === 'proxy') {
+        this.startProxyRecording();
+        return true;
+      }
+
+      this.resetSilenceTimer();
+      return this.launchWebSpeechInstance();
     }
 
-    launchInstance() {
+    async startProxyRecording() {
+      const sessionId = ++this.transcribeSessionId;
+      this.audioChunks = [];
+      this.onTranscript?.(this.getFinalTranscript(), 'Starting microphone…');
+
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (err) {
+        if (this.transcribeSessionId !== sessionId) return;
+        this.forceStopInternal();
+        const name = err?.name || '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+          this.permissionState = 'denied';
+          this.onError?.(
+            'MIC_BLOCKED',
+            'Microphone access is blocked for mail.google.com. Allow the microphone in your browser site settings (and macOS System Settings -> Privacy -> Microphone), then click Retry.'
+          );
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          this.onError?.('AUDIO_CAPTURE', 'No microphone was detected. Connect a microphone and try again.');
+        } else {
+          this.onError?.('AUDIO_CAPTURE', err?.message || 'Unable to access microphone.');
+        }
+        return;
+      }
+
+      // User cancelled or stopped while waiting for getUserMedia
+      if (!this.isListening || this.userStopped || this.transcribeSessionId !== sessionId) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
+
+      this.mediaStream = stream;
+
+      try {
+        const mimeType = pickRecorderMimeType();
+        const options = { audioBitsPerSecond: 32_000 };
+        if (mimeType) options.mimeType = mimeType;
+
+        const recorder = new MediaRecorder(stream, options);
+        this.mediaRecorder = recorder;
+
+        recorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) {
+            this.audioChunks.push(event.data);
+          }
+        };
+
+        recorder.onerror = () => {
+          if (this.transcribeSessionId !== sessionId) return;
+          this.forceStopInternal();
+          this.onError?.('AUDIO_CAPTURE', 'Audio recording failed. Please try again.');
+        };
+
+        recorder.onstop = () => {
+          this.stopMediaTracks();
+          this.mediaRecorder = null;
+          if (this.transcribeSessionId !== sessionId) return;
+          this.finishProxyTranscription(sessionId, recorder.mimeType || 'audio/webm');
+        };
+
+        this.recordStartedAt = Date.now();
+        this.onTranscript?.(this.getFinalTranscript(), 'Recording 0:00… (click Stop when finished)');
+        this.recordTickTimer = setInterval(() => {
+          if (!this.isListening) return;
+          const elapsed = Math.floor((Date.now() - this.recordStartedAt) / 1000);
+          this.onTranscript?.(
+            this.getFinalTranscript(),
+            `Recording ${formatDuration(elapsed)}… (click Stop when finished)`
+          );
+        }, 500);
+
+        recorder.start(250);
+      } catch (err) {
+        this.forceStopInternal();
+        this.onError?.('SPEECH_ERROR', err?.message || 'Unable to start audio recorder.');
+      }
+    }
+
+    async finishProxyTranscription(sessionId, mimeType) {
+      const chunks = this.audioChunks;
+      this.audioChunks = [];
+
+      const blob = new Blob(chunks, { type: mimeType });
+      if (blob.size < 200) {
+        this.onTranscript?.(this.getFinalTranscript(), '');
+        this.onStateChange?.('idle');
+        if (!this.getFinalTranscript()) {
+          this.onError?.('NO_SPEECH', "Didn't catch anything.");
+        }
+        return;
+      }
+
+      this.onStateChange?.('transcribing');
+      this.onTranscript?.(this.getFinalTranscript(), 'Transcribing with Whisper…');
+
+      try {
+        const audioBase64 = await blobToBase64(blob);
+        if (this.transcribeSessionId !== sessionId) return;
+
+        const response = await chrome.runtime.sendMessage({
+          type: 'TRANSCRIBE',
+          audioBase64,
+          lang: this.lang
+        });
+
+        if (this.transcribeSessionId !== sessionId) return;
+
+        if (!response?.ok) {
+          this.onTranscript?.(this.getFinalTranscript(), '');
+          this.onStateChange?.('idle');
+          this.onError?.(
+            response?.code || 'TRANSCRIBE_ERROR',
+            response?.message || 'Failed to transcribe audio.'
+          );
+          return;
+        }
+
+        const spoken = (response.text || '').trim();
+        if (spoken) {
+          this.finalSegments.push(spoken);
+        }
+
+        const finalText = this.getFinalTranscript();
+        this.onTranscript?.(finalText, '');
+        this.onStateChange?.('idle');
+
+        if (!spoken && !finalText) {
+          this.onError?.('NO_SPEECH', "Didn't catch anything.");
+        }
+      } catch (err) {
+        if (this.transcribeSessionId !== sessionId) return;
+        this.onTranscript?.(this.getFinalTranscript(), '');
+        this.onStateChange?.('idle');
+        this.onError?.('TRANSCRIBE_ERROR', err?.message || 'Failed to transcribe audio.');
+      }
+    }
+
+    launchWebSpeechInstance() {
       try {
         const recognition = new this.SpeechRecognitionCtor();
         recognition.continuous = true;
@@ -149,9 +375,11 @@
             this.onError?.('AUDIO_CAPTURE', 'No microphone was detected. Connect a microphone and try again.');
           } else if (code === 'network') {
             this.forceStopInternal();
-            this.onError?.('SPEECH_NETWORK', 'Speech service unreachable. Check your internet connection.');
+            this.onError?.(
+              'SPEECH_NETWORK',
+              'Browser speech service unreachable (common in Brave/Arc). Configure a Backend Proxy URL in Options to use Whisper transcription.'
+            );
           } else if (code === 'no-speech') {
-            // Let silence timer or stop flow handle empty transcript gracefully
             if (!this.getFinalTranscript() && !this.interimText) {
               this.forceStopInternal();
               this.onError?.('NO_SPEECH', "Didn't catch anything.");
@@ -166,7 +394,7 @@
         recognition.onend = () => {
           // Chrome drops continuous sessions silently after ~60s; restart seamlessly if still active
           if (this.isListening && !this.userStopped) {
-            this.launchInstance();
+            this.launchWebSpeechInstance();
             return;
           }
 
@@ -199,7 +427,28 @@
     stop() {
       if (!this.isListening) return;
       this.userStopped = true;
+      this.isListening = false;
       this.clearTimers();
+
+      if (this.mode === 'proxy') {
+        this.onStateChange?.('transcribing');
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+          try {
+            this.mediaRecorder.stop();
+          } catch {
+            this.forceStopInternal();
+            this.onStateChange?.('idle');
+          }
+        } else {
+          // Stopped before MediaRecorder finished initializing
+          this.transcribeSessionId++;
+          this.stopMediaTracks();
+          this.onTranscript?.(this.getFinalTranscript(), '');
+          this.onStateChange?.('idle');
+        }
+        return;
+      }
+
       this.onStateChange?.('transcribing');
       try {
         this.recognition?.stop();
@@ -212,7 +461,25 @@
     forceStopInternal() {
       this.userStopped = true;
       this.isListening = false;
+      this.transcribeSessionId++;
       this.clearTimers();
+
+      if (this.mediaRecorder) {
+        this.mediaRecorder.ondataavailable = null;
+        this.mediaRecorder.onerror = null;
+        this.mediaRecorder.onstop = null;
+        if (this.mediaRecorder.state !== 'inactive') {
+          try {
+            this.mediaRecorder.stop();
+          } catch {
+            // Ignore recorder stop errors
+          }
+        }
+        this.mediaRecorder = null;
+      }
+      this.audioChunks = [];
+      this.stopMediaTracks();
+
       if (this.recognition) {
         this.recognition.onresult = null;
         this.recognition.onerror = null;

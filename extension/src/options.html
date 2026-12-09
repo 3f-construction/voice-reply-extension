@@ -23,7 +23,7 @@
             <input id="proxyUrl" name="proxyUrl" type="url" placeholder="https://voicereply.3fconstruction.net" />
             <button type="button" id="testProxy" class="btn-secondary">Test</button>
           </div>
-          <p class="help">When set, requests go to <code>POST {proxyUrl}/draft</code> and no Anthropic API key is needed below.</p>
+          <p class="help">When set, drafts go to <code>POST {proxyUrl}/draft</code> and voice recordings transcribe via <code>POST {proxyUrl}/transcribe</code> (Cloudflare Workers AI Whisper — works in Brave, Arc, Chrome, Edge, etc.).</p>
         </div>
 
         <div class="field">

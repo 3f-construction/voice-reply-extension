@@ -20,9 +20,9 @@ Includes an optional, zero-dependency **Cloudflare Worker proxy** so teams and i
 
 ---
 
-## Download & Install (Chrome / Edge)
+## Download & Install (Chrome / Brave / Edge / Arc)
 
-> **Browser requirement:** Voice capture uses the browser's Web Speech API, which requires **Google Chrome** or **Microsoft Edge**.
+> **Browser support:** When connected to the Cloudflare Worker proxy, voice capture uses standard `MediaRecorder` + **Cloudflare Workers AI Whisper**, which works in **Brave, Chrome, Edge, Arc, Vivaldi, and any Chromium browser**. Without a proxy (direct Anthropic key mode), the extension falls back to the browser Web Speech API (Chrome / Edge only).
 
 1. **Download the latest release**:
    Go to [**Releases → Latest**](https://github.com/3f-construction/voice-reply-extension/releases/latest) and download **`gmail-voice-reply-v*.zip`**.
@@ -80,7 +80,10 @@ Keeps your Anthropic API key on a Cloudflare Worker instead of in your browser.
 
 ## Self-Hosting the Cloudflare Worker Proxy
 
-The [`worker/`](worker/) folder contains a zero-dependency Cloudflare Worker that holds `ANTHROPIC_API_KEY` server-side and protects `POST /draft` and `GET /me` behind Bearer token authentication.
+The [`worker/`](worker/) folder contains a zero-dependency Cloudflare Worker that:
+- Holds `ANTHROPIC_API_KEY` server-side and streams Claude drafts via `POST /draft`.
+- Transcribes voice recordings via `POST /transcribe` using **Cloudflare Workers AI Whisper** (`@cf/openai/whisper-large-v3-turbo`) — no extra speech API key required.
+- Protects `/draft`, `/transcribe`, and `/me` behind Bearer token authentication (`PROXY_AUTH_TOKEN`).
 
 ### Deploy in 5 Steps
 
@@ -196,7 +199,7 @@ bash scripts/package-extension.sh
 
 - **Toolbar doesn't appear in Gmail**: Make sure you refreshed Gmail after installing, and that you clicked **Reply**, **Reply All**, or **Forward** (the toolbar intentionally doesn't attach to brand-new Compose windows).
 - **"Microphone access is blocked"**: Click the site settings icon next to `mail.google.com` in Chrome's address bar to allow the microphone. On macOS, also check **System Settings → Privacy & Security → Microphone**.
-- **Voice button says "Unsupported"**: Switch to Google Chrome or Microsoft Edge — other Chromium browsers (like Brave/Arc) and Firefox/Safari don't expose Chrome's Web Speech API backend.
+- **Voice button says "Unsupported" or "Speech service unreachable"**: If you're using Brave, Arc, or Vivaldi, make sure your **Backend Proxy URL** and **Proxy Auth Token** are configured in Options so voice uses Cloudflare Workers AI Whisper instead of Google's Chrome-only Web Speech API.
 
 ---
 

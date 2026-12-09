@@ -278,3 +278,113 @@ test('POST /draft maps upstream 401 to 502 and preserves retry-after on 429', as
   assert.equal(rlRes.status, 429);
   assert.equal(rlRes.headers.get('retry-after'), '7');
 });
+
+test('POST /transcribe enforces auth, calls Workers AI Whisper, and normalizes language', async () => {
+  let capturedModel = null;
+  let capturedInput = null;
+
+  const envWithAi = {
+    ...BASE_ENV,
+    WHISPER_MODEL: '@cf/openai/whisper-large-v3-turbo',
+    MAX_AUDIO_BYTES: '10000000',
+    AI: {
+      async run(model, input) {
+        capturedModel = model;
+        capturedInput = input;
+        return { text: '  Tell Sarah Tuesday morning works.  ' };
+      }
+    }
+  };
+
+  const worker = createWorkerHandler();
+
+  const unauth = await worker.fetch(
+    makeRequest('/transcribe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: { audio: 'SGVsbG8=' }
+    }),
+    envWithAi
+  );
+  assert.equal(unauth.status, 401);
+
+  const noAi = await worker.fetch(
+    makeRequest('/transcribe', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${BASE_ENV.PROXY_AUTH_TOKEN}`
+      },
+      body: { audio: 'SGVsbG8=' }
+    }),
+    BASE_ENV
+  );
+  assert.equal(noAi.status, 503);
+
+  const ok = await worker.fetch(
+    makeRequest('/transcribe', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${BASE_ENV.PROXY_AUTH_TOKEN}`
+      },
+      body: {
+        audio: 'data:audio/webm;base64,SGVsbG8gd29ybGQ=',
+        language: 'en-US'
+      }
+    }),
+    envWithAi
+  );
+  assert.equal(ok.status, 200);
+  const body = await ok.json();
+  assert.deepEqual(body, { ok: true, text: 'Tell Sarah Tuesday morning works.' });
+  assert.equal(capturedModel, '@cf/openai/whisper-large-v3-turbo');
+  assert.deepEqual(capturedInput, {
+    audio: 'SGVsbG8gd29ybGQ=',
+    task: 'transcribe',
+    language: 'en'
+  });
+});
+
+test('POST /transcribe supports raw binary audio and rejects empty payloads', async () => {
+  let capturedAudio = '';
+  const envWithAi = {
+    ...BASE_ENV,
+    AI: {
+      async run(_model, input) {
+        capturedAudio = input.audio;
+        return { text: 'Raw audio works.' };
+      }
+    }
+  };
+
+  const worker = createWorkerHandler();
+
+  const empty = await worker.fetch(
+    makeRequest('/transcribe', {
+      method: 'POST',
+      headers: {
+        'content-type': 'audio/webm',
+        authorization: `Bearer ${BASE_ENV.PROXY_AUTH_TOKEN}`
+      },
+      body: ''
+    }),
+    envWithAi
+  );
+  assert.equal(empty.status, 400);
+
+  const rawOk = await worker.fetch(
+    makeRequest('/transcribe?lang=es-MX', {
+      method: 'POST',
+      headers: {
+        'content-type': 'audio/webm',
+        authorization: `Bearer ${BASE_ENV.PROXY_AUTH_TOKEN}`
+      },
+      body: 'binary-audio-bytes'
+    }),
+    envWithAi
+  );
+  assert.equal(rawOk.status, 200);
+  assert.equal(capturedAudio, btoa('binary-audio-bytes'));
+  assert.deepEqual(await rawOk.json(), { ok: true, text: 'Raw audio works.' });
+});

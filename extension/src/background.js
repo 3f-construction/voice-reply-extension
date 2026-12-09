@@ -20,8 +20,80 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendResponse({ ok: true });
     return false;
   }
+
+  if (msg?.type === 'TRANSCRIBE') {
+    handleTranscribeRequest(msg)
+      .then((result) => sendResponse(result))
+      .catch((err) =>
+        sendResponse({
+          ok: false,
+          code: err?.code || 'TRANSCRIBE_ERROR',
+          message: err?.message || 'Failed to transcribe audio.'
+        })
+      );
+    return true;
+  }
+
   return false;
 });
+
+async function handleTranscribeRequest(msg) {
+  const settings = await loadSettings();
+  if (!settings.proxyUrl) {
+    return {
+      ok: false,
+      code: 'NO_PROXY',
+      message: 'Configure a Backend Proxy URL in Options to use cloud voice transcription.'
+    };
+  }
+
+  const audioBase64 = typeof msg.audioBase64 === 'string' ? msg.audioBase64.trim() : '';
+  if (!audioBase64) {
+    return { ok: false, code: 'NO_SPEECH', message: "Didn't catch anything." };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60_000);
+
+  try {
+    const headers = { 'content-type': 'application/json' };
+    if (settings.proxyAuthToken) {
+      headers.authorization = `Bearer ${settings.proxyAuthToken}`;
+    }
+
+    const response = await fetchWithRetry(
+      `${settings.proxyUrl}/transcribe`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          audio: audioBase64,
+          language: msg.lang || 'en-US'
+        })
+      },
+      controller.signal
+    );
+
+    const data = await response.json();
+    const text = typeof data?.text === 'string' ? data.text.trim() : '';
+    return { ok: true, text };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      return {
+        ok: false,
+        code: 'TIMEOUT',
+        message: 'Timed out waiting for speech transcription (60s).'
+      };
+    }
+    return {
+      ok: false,
+      code: err?.code || 'TRANSCRIBE_ERROR',
+      message: err?.message || 'Failed to transcribe audio.'
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 async function loadSettings() {
   const [localData, syncData] = await Promise.all([
