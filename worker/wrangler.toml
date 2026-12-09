@@ -1,0 +1,26 @@
+name = "gmail-voice-reply-proxy"
+main = "src/index.js"
+compatibility_date = "2025-10-01"
+
+# Custom domain (Cloudflare manages DNS + TLS automatically when the zone is on Cloudflare DNS).
+# Self-hosting on your own domain? Update `pattern` below, or remove `routes` to use `*.workers.dev`.
+routes = [
+  { pattern = "voicereply.3fconstruction.net", custom_domain = true }
+]
+
+[vars]
+# Maximum output tokens a client can request (guards against accidental high-cost calls)
+MAX_TOKENS_CAP = "2048"
+# Maximum incoming request size in bytes (~512 KB)
+MAX_BODY_BYTES = "512000"
+# Optional comma-separated model allowlist. Leave blank to allow any `claude-*` model ID.
+ALLOWED_MODELS = ""
+# Optional comma-separated Chrome extension IDs to lock CORS + Origin checks to your extension.
+# Find your extension ID at chrome://extensions after loading `extension/`.
+ALLOWED_EXTENSION_IDS = ""
+# Optional comma-separated extra origins (e.g. a future admin portal domain).
+ALLOWED_ORIGINS = ""
+
+# Secrets (DO NOT commit values here — set them via `npx wrangler secret put`):
+#   npx wrangler secret put ANTHROPIC_API_KEY
+#   npx wrangler secret put PROXY_AUTH_TOKEN

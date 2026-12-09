@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gmail Voice Reply — Options</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <h1>Gmail Voice Reply</h1>
+      <p class="subtitle">Configure your Claude connection, voice language, and drafting defaults.</p>
+    </header>
+
+    <form id="options-form" class="card" novalidate>
+      <section class="section">
+        <h2>API Connection</h2>
+
+        <div class="field">
+          <label for="proxyUrl">Backend Proxy URL <span class="hint">(recommended — keeps Anthropic API key off this browser)</span></label>
+          <div class="input-row">
+            <input id="proxyUrl" name="proxyUrl" type="url" placeholder="https://voicereply.3fconstruction.net" />
+            <button type="button" id="testProxy" class="btn-secondary">Test</button>
+          </div>
+          <p class="help">When set, requests go to <code>POST {proxyUrl}/draft</code> and no Anthropic API key is needed below.</p>
+        </div>
+
+        <div class="field">
+          <label for="proxyAuthToken">Proxy Auth Token <span class="hint">(stored locally on this device only)</span></label>
+          <div class="input-row">
+            <input id="proxyAuthToken" name="proxyAuthToken" type="password" autocomplete="off" placeholder="Bearer token for your Cloudflare Worker" />
+            <button type="button" id="toggleProxyToken" class="btn-secondary">Show</button>
+          </div>
+          <p class="help">Sent as <code>Authorization: Bearer &lt;token&gt;</code> when using the Backend Proxy URL.</p>
+        </div>
+
+        <div class="field">
+          <label for="apiKey">Direct Anthropic API Key <span class="hint">(optional fallback — unused when Proxy URL is set)</span></label>
+          <div class="input-row">
+            <input id="apiKey" name="apiKey" type="password" autocomplete="off" placeholder="sk-ant-..." />
+            <button type="button" id="toggleKey" class="btn-secondary">Show</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="model">Claude Model</label>
+          <input id="model" name="model" type="text" placeholder="claude-sonnet-4-5" />
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Drafting &amp; Voice</h2>
+
+        <div class="field">
+          <label for="userName">Your Name <span class="hint">(optional — auto-detected from Gmail if blank)</span></label>
+          <input id="userName" name="userName" type="text" placeholder="Alex Rivera" />
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="tonePreset">Tone Preset</label>
+            <select id="tonePreset" name="tonePreset">
+              <option value="auto">Auto (match thread)</option>
+              <option value="formal">Formal</option>
+              <option value="casual">Casual</option>
+              <option value="brief">Brief</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="speechLang">Speech Language (BCP-47)</label>
+            <select id="speechLang" name="speechLang">
+              <option value="en-US">English (US) — en-US</option>
+              <option value="en-GB">English (UK) — en-GB</option>
+              <option value="es-ES">Spanish (Spain) — es-ES</option>
+              <option value="es-MX">Spanish (Mexico) — es-MX</option>
+              <option value="fr-FR">French — fr-FR</option>
+              <option value="de-DE">German — de-DE</option>
+              <option value="pt-BR">Portuguese (Brazil) — pt-BR</option>
+              <option value="ja-JP">Japanese — ja-JP</option>
+              <option value="zh-CN">Chinese (Simplified) — zh-CN</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="tokenBudget">Thread Context Token Budget</label>
+          <input id="tokenBudget" name="tokenBudget" type="number" min="1000" max="100000" step="500" />
+          <p class="help">Default 12,000 tokens (~48,000 characters). Older messages are trimmed first.</p>
+        </div>
+
+        <div class="field checkbox-field">
+          <input id="nonStreamingDebug" name="nonStreamingDebug" type="checkbox" />
+          <label for="nonStreamingDebug">Disable streaming (non-streaming debug mode)</label>
+        </div>
+      </section>
+
+      <footer class="actions">
+        <button type="submit" class="btn-primary">Save Settings</button>
+        <span id="status" class="status" role="status" aria-live="polite"></span>
+      </footer>
+    </form>
+  </main>
+
+  <script src="options.js" type="module"></script>
+</body>
+</html>

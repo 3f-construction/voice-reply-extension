@@ -1,0 +1,4 @@
+# Copy this file to `.dev.vars` for local `npm run dev` testing.
+# Never commit `.dev.vars` to git.
+ANTHROPIC_API_KEY=sk-ant-replace-me
+PROXY_AUTH_TOKEN=replace-with-output-of-npm-run-gen-token

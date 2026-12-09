@@ -1,0 +1,12 @@
+{
+  "name": "gmail-voice-reply-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx --yes wrangler dev",
+    "deploy": "npx --yes wrangler deploy",
+    "test": "node --test test/worker.test.js",
+    "gen-token": "node -e \"console.log(require('crypto').randomBytes(32).toString('base64url'))\""
+  }
+}
