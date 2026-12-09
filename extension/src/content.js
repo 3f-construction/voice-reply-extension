@@ -215,6 +215,37 @@
       });
     }
 
+    findScrollContainer() {
+      let node = this.composeBody.parentElement;
+      while (node && node !== document.body && node !== document.documentElement) {
+        const overflowY = window.getComputedStyle(node).overflowY;
+        if (
+          (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+          node.scrollHeight > node.clientHeight + 1
+        ) {
+          return node;
+        }
+        node = node.parentElement;
+      }
+      return document.scrollingElement || document.documentElement;
+    }
+
+    preserveScrollPosition(fn) {
+      const scrollEl = this.findScrollContainer();
+      const savedScrollTop = scrollEl ? scrollEl.scrollTop : null;
+      const result = fn();
+      if (scrollEl && savedScrollTop !== null) {
+        const restore = () => {
+          if (Math.abs(scrollEl.scrollTop - savedScrollTop) > 2) {
+            scrollEl.scrollTop = savedScrollTop;
+          }
+        };
+        restore();
+        requestAnimationFrame(restore);
+      }
+      return result;
+    }
+
     async handleGenerate() {
       const spokenIntent = this.toolbar.getTranscript();
       if (!spokenIntent) return;
@@ -229,7 +260,9 @@
       const userName = cachedUserName || GVR.getLoggedInUserName() || 'User';
       this.replyType = GVR.detectReplyType(this.composeBody) || this.replyType;
 
-      this.compose.beginStream();
+      this.preserveScrollPosition(() => {
+        this.compose.beginStream();
+      });
       this.toolbar.setCanUndo(this.compose.hasUndoSnapshot());
 
       const port = chrome.runtime.connect({ name: 'draft' });
@@ -241,7 +274,9 @@
         if (msg.type === 'DELTA') {
           this.compose.appendStreamDelta(msg.text);
         } else if (msg.type === 'DONE') {
-          this.compose.finalizeStream();
+          this.preserveScrollPosition(() => {
+            this.compose.finalizeStream();
+          });
           this.toolbar.setDrafting(false);
           this.toolbar.setCanUndo(this.compose.hasUndoSnapshot());
           this.toolbar.setStatus('done', 'Done');
@@ -280,7 +315,7 @@
     }
 
     handleUndo() {
-      const restored = this.compose.undo();
+      const restored = this.preserveScrollPosition(() => this.compose.undo());
       this.toolbar.setCanUndo(this.compose.hasUndoSnapshot());
       if (restored) {
         this.toolbar.setStatus('idle', 'Restored');

@@ -55,23 +55,17 @@
     return text;
   }
 
-  async function expandCollapsedMessagesIfPresent() {
-    const expandBtn = GVR.queryFirst(document, GVR.SELECTORS.expandAllButtons);
-    if (!expandBtn) return;
-
-    const beforeCount = GVR.queryAllFirstMatch(document, GVR.SELECTORS.messageContainers)
-      .filter((el) => el.querySelector(GVR.SELECTORS.messageBody)).length;
-
-    expandBtn.click();
-
-    // Wait briefly for expanded message bodies to mount (max 1.2s)
-    const deadline = Date.now() + 1200;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 150));
-      const afterCount = GVR.queryAllFirstMatch(document, GVR.SELECTORS.messageContainers)
-        .filter((el) => el.querySelector(GVR.SELECTORS.messageBody)).length;
-      if (afterCount > beforeCount) break;
-    }
+  function cleanQuoteFallback(bodyEl) {
+    if (!bodyEl) return '';
+    const quoteEl = bodyEl.querySelector('.gmail_quote, blockquote');
+    if (!quoteEl) return '';
+    const text = (quoteEl.innerText || quoteEl.textContent || '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (!text) return '';
+    const limit = 4000;
+    return text.length > limit ? text.slice(0, limit).trimEnd() + TRIM_MARKER : text;
   }
 
   function formatThread(subject, messages) {
@@ -154,27 +148,55 @@
       return cachedResult;
     }
 
-    await expandCollapsedMessagesIfPresent();
-
+    // Do NOT click Gmail's "Expand all" button — doing so focuses the top of the
+    // thread and expands older messages above the compose box, scrolling the user away.
+    // Instead, read all currently expanded messages plus any collapsed preview snippets
+    // and quoted history from the latest message.
     const subjectEl = GVR.queryFirst(document, GVR.SELECTORS.subject);
     const subject = (subjectEl?.textContent || '').trim();
     const legacyThreadId = subjectEl?.getAttribute('data-legacy-thread-id') || '';
 
     const containers = GVR.queryAllFirstMatch(document, GVR.SELECTORS.messageContainers);
     const messages = [];
+    let expandedCount = 0;
+    let lastExpandedBodyEl = null;
 
     for (const container of containers) {
-      const bodyEl = container.querySelector(GVR.SELECTORS.messageBody);
-      if (!bodyEl) continue;
-
       const senderEl = container.querySelector(GVR.SELECTORS.sender);
       const email = senderEl?.getAttribute('email') || '';
       const name = (senderEl?.textContent || email || 'Unknown').trim();
       const dateEl = GVR.queryFirst(container, GVR.SELECTORS.date);
       const date = (dateEl?.getAttribute('title') || dateEl?.textContent || '').trim();
-      const body = cleanBodyElement(bodyEl);
 
-      messages.push({ name, email, date, body });
+      const bodyEl = container.querySelector(GVR.SELECTORS.messageBody);
+      if (bodyEl) {
+        expandedCount++;
+        lastExpandedBodyEl = bodyEl;
+        const body = cleanBodyElement(bodyEl);
+        messages.push({ name, email, date, body });
+      } else {
+        const snippet = (container.querySelector('.iA.g6, .y2')?.textContent || '').trim();
+        if (snippet) {
+          messages.push({ name, email, date, body: `${snippet} [collapsed preview]` });
+        }
+      }
+    }
+
+    // If older messages remain collapsed, include a bounded slice of quoted thread history
+    // from the latest expanded message so Claude still sees prior context.
+    const hasCollapsedMessages =
+      Boolean(GVR.queryFirst(document, GVR.SELECTORS.expandAllButtons)) ||
+      expandedCount < containers.length;
+    if (hasCollapsedMessages && lastExpandedBodyEl) {
+      const quoteExcerpt = cleanQuoteFallback(lastExpandedBodyEl);
+      if (quoteExcerpt) {
+        messages.unshift({
+          name: 'Earlier thread (quoted)',
+          email: '',
+          date: '',
+          body: quoteExcerpt
+        });
+      }
     }
 
     if (messages.length === 0) {

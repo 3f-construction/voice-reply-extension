@@ -13,7 +13,7 @@ Includes an optional, zero-dependency **Cloudflare Worker proxy** so teams and i
 ## Features
 
 - **Voice-to-draft inside Gmail**: Injects a compact toolbar above Gmail's Reply, Reply All, and Forward boxes (Shadow DOM isolated, CSP & Trusted-Types safe).
-- **Thread-aware drafting**: Reads the email thread (auto-expanding collapsed messages, stripping quoted history/signatures/disclaimers, and trimming to a configurable token budget) so Claude matches your tone and register.
+- **Thread-aware drafting**: Reads the email thread (expanded messages, collapsed previews, and quoted history without shifting your scroll position, stripping signatures/disclaimers and trimming to a configurable token budget) so Claude matches your tone and register.
 - **Live streaming & Undo**: Streams the draft directly above quoted text and your Gmail signature. One-click **Regenerate** or **Undo** restores your original draft cleanly.
 - **Editable transcript**: Review or tweak what you spoke before clicking **Generate** (handles Chrome's ~60s speech restart, 10s silence auto-stop, and 3-minute max duration).
 - **Proxy-first security**: Supports a protected Cloudflare Worker proxy (Bearer token auth, constant-time validation, model/token/size guardrails) or direct local Anthropic API key storage.
