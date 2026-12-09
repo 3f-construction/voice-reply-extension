@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Worker tests
+        working-directory: worker
+        run: npm test
+
+      - name: Check JS syntax
+        run: |
+          for f in extension/src/*.js worker/src/*.js; do
+            node --check "$f"
+          done
+
+      - name: Package Chrome extension
+        run: bash scripts/package-extension.sh
+
+      - name: Upload extension build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmail-voice-reply-extension
+          path: dist/gmail-voice-reply-v*.zip*
+          retention-days: 14

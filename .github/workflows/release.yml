@@ -1,0 +1,81 @@
+name: Release Extension
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (leave blank to use v<version> from extension/manifest.json)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Worker tests
+        working-directory: worker
+        run: npm test
+
+      - name: Package Chrome extension
+        id: pkg
+        run: |
+          bash scripts/package-extension.sh
+          VERSION="$(node -e "console.log(require('./extension/manifest.json').version)")"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "zip=dist/gmail-voice-reply-v${VERSION}.zip" >> "$GITHUB_OUTPUT"
+          echo "sha=dist/gmail-voice-reply-v${VERSION}.zip.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Determine release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          MANIFEST_VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${MANIFEST_VERSION}"
+          fi
+          echo "name=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.name }}
+          ZIP_FILE: ${{ steps.pkg.outputs.zip }}
+          SHA_FILE: ${{ steps.pkg.outputs.sha }}
+        run: |
+          printf '%s\n' \
+            "## Install Gmail Voice Reply ($TAG)" \
+            "" \
+            "1. Download **\`$(basename "$ZIP_FILE")\`** from the **Assets** section below and unzip it." \
+            "2. Open \`chrome://extensions\` (Chrome) or \`edge://extensions\` (Edge) and enable **Developer mode**." \
+            "3. Click **Load unpacked** and select the extracted **\`gmail-voice-reply\`** folder (the folder containing \`manifest.json\`)." \
+            "4. Click the extension icon to configure your **Backend Proxy URL + Auth Token** or your own **Anthropic API Key**." \
+            "5. Reload Gmail (\`https://mail.google.com\`) and open any email thread to reply by voice." \
+            > release-notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_FILE" "$SHA_FILE" --clobber
+          else
+            gh release create "$TAG" "$ZIP_FILE" "$SHA_FILE" \
+              --title "Gmail Voice Reply $TAG" \
+              --notes-file release-notes.md \
+              --generate-notes
+          fi
