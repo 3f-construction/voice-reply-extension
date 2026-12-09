@@ -140,7 +140,7 @@ test('POST /draft sanitizes payload, caps max_tokens, forwards secret, and strea
         origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
       },
       body: {
-        model: 'claude-sonnet-4-5',
+        model: 'claude-sonnet-4-6',
         max_tokens: 99999,
         temperature: 5,
         stream: true,
@@ -159,6 +159,7 @@ test('POST /draft sanitizes payload, caps max_tokens, forwards secret, and strea
   assert.equal(capturedInit.headers['anthropic-version'], '2023-06-01');
 
   const forwardedBody = JSON.parse(capturedInit.body);
+  assert.equal(forwardedBody.model, 'claude-sonnet-4-6');
   assert.equal(forwardedBody.max_tokens, 2048);
   assert.equal(forwardedBody.temperature, 1);
   assert.equal(forwardedBody.tools, undefined);
@@ -166,6 +167,38 @@ test('POST /draft sanitizes payload, caps max_tokens, forwards secret, and strea
 
   const text = await res.text();
   assert.match(text, /Hi Alex,/);
+});
+
+test('POST /draft auto-migrates retired claude-sonnet-4-5 to claude-sonnet-5-5 and omits temperature', async () => {
+  let forwarded = null;
+  const worker = createWorkerHandler(async (_url, init) => {
+    forwarded = JSON.parse(init.body);
+    return new Response(JSON.stringify({ content: [{ text: 'Done' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  });
+
+  const res = await worker.fetch(
+    makeRequest('/draft', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${BASE_ENV.PROXY_AUTH_TOKEN}`
+      },
+      body: {
+        model: 'claude-sonnet-4-5',
+        temperature: 0.4,
+        stream: false,
+        messages: [{ role: 'user', content: 'Hello' }]
+      }
+    }),
+    BASE_ENV
+  );
+
+  assert.equal(res.status, 200);
+  assert.equal(forwarded.model, 'claude-sonnet-5-5');
+  assert.equal(forwarded.temperature, undefined);
 });
 
 test('POST /draft rejects disallowed models and oversized payloads', async () => {
@@ -189,7 +222,7 @@ test('POST /draft rejects disallowed models and oversized payloads', async () =>
   );
   assert.equal(badModel.status, 400);
 
-  const pinnedModelEnv = { ...BASE_ENV, ALLOWED_MODELS: 'claude-sonnet-4-5' };
+  const pinnedModelEnv = { ...BASE_ENV, ALLOWED_MODELS: 'claude-sonnet-5-5' };
   const notInAllowlist = await worker.fetch(
     makeRequest('/draft', {
       method: 'POST',
@@ -198,7 +231,7 @@ test('POST /draft rejects disallowed models and oversized payloads', async () =>
         authorization: `Bearer ${BASE_ENV.PROXY_AUTH_TOKEN}`
       },
       body: {
-        model: 'claude-opus-4-1',
+        model: 'claude-opus-5-5',
         messages: [{ role: 'user', content: 'hello' }]
       }
     }),

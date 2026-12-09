@@ -9,9 +9,12 @@ import { authenticateRequest, buildCorsHeaders } from './auth.js';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
-const DEFAULT_MODEL = 'claude-sonnet-4-5';
+const DEFAULT_MODEL = 'claude-sonnet-5-5';
+const RETIRED_MODEL_MIGRATIONS = {
+  'claude-sonnet-4-5': 'claude-sonnet-5-5'
+};
 const DEFAULT_WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo';
-const DEFAULT_MAX_TOKENS_CAP = 2048;
+const DEFAULT_MAX_TOKENS_CAP = 4096;
 const DEFAULT_MAX_BODY_BYTES = 512_000; // 512 KB
 const DEFAULT_MAX_AUDIO_BYTES = 10_000_000; // 10 MB
 
@@ -54,7 +57,8 @@ function validateAndSanitizePayload(body, env) {
     return { ok: false, message: 'Request body must be a JSON object.' };
   }
 
-  const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : DEFAULT_MODEL;
+  const rawModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : DEFAULT_MODEL;
+  const model = RETIRED_MODEL_MIGRATIONS[rawModel] || rawModel;
   if (!isModelAllowed(model, env)) {
     return { ok: false, message: `Model "${model}" is not allowed by this proxy.` };
   }
@@ -77,20 +81,24 @@ function validateAndSanitizePayload(body, env) {
   const maxTokens =
     Number.isFinite(requestedMaxTokens) && requestedMaxTokens > 0
       ? Math.min(Math.floor(requestedMaxTokens), maxTokensCap)
-      : 1024;
-
-  const requestedTemp = Number(body.temperature);
-  const temperature = Number.isFinite(requestedTemp)
-    ? Math.max(0, Math.min(1, requestedTemp))
-    : 0.4;
+      : 2048;
 
   const sanitized = {
     model,
     max_tokens: maxTokens,
-    temperature,
     stream: body.stream !== false,
     messages: body.messages.map((m) => ({ role: m.role, content: m.content }))
   };
+
+  // Claude 5.x models reject custom `temperature` when adaptive thinking is active;
+  // only forward `temperature` for older models when explicitly supplied.
+  const isClaude5 = /^claude-[a-z]+-5(?:[.-]|$)/i.test(model);
+  if (!isClaude5 && body.temperature !== undefined) {
+    const requestedTemp = Number(body.temperature);
+    if (Number.isFinite(requestedTemp)) {
+      sanitized.temperature = Math.max(0, Math.min(1, requestedTemp));
+    }
+  }
 
   if (typeof body.system === 'string' && body.system.trim()) {
     sanitized.system = body.system;

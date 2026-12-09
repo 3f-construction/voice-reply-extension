@@ -58,7 +58,7 @@ Keeps your Anthropic API key on a Cloudflare Worker instead of in your browser.
 
 ### Optional Settings
 
-- **Claude Model**: Defaults to `claude-sonnet-4-5` (change to any Claude model ID supported by your account/proxy).
+- **Claude Model**: Defaults to `claude-sonnet-5-5` (change to any Claude model ID supported by your account/proxy).
 - **Your Name**: Auto-detected from Gmail if left blank.
 - **Tone Preset**: `Auto (match thread)`, `Formal`, `Casual`, or `Brief`.
 - **Speech Language**: Choose your spoken language (BCP-47, e.g., `en-US`, `es-MX`, `fr-FR`, etc.).

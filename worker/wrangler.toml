@@ -13,7 +13,7 @@ binding = "AI"
 
 [vars]
 # Maximum output tokens a client can request (guards against accidental high-cost calls)
-MAX_TOKENS_CAP = "2048"
+MAX_TOKENS_CAP = "4096"
 # Maximum incoming draft request size in bytes (~512 KB)
 MAX_BODY_BYTES = "512000"
 # Maximum incoming audio payload size in bytes (~10 MB, plenty for 3 minutes of Opus audio)

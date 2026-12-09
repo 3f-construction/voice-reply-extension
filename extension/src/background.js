@@ -6,7 +6,10 @@ import { buildSystemPrompt, buildUserMessage } from './prompts.js';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
-const DEFAULT_MODEL = 'claude-sonnet-4-5';
+const DEFAULT_MODEL = 'claude-sonnet-5-5';
+const RETIRED_MODELS = {
+  'claude-sonnet-4-5': 'claude-sonnet-5-5'
+};
 const STREAM_IDLE_TIMEOUT_MS = 45_000;
 const BACKOFF_MS = [1000, 3000];
 
@@ -108,11 +111,14 @@ async function loadSettings() {
     })
   ]);
 
+  const rawModel = (syncData.model || DEFAULT_MODEL).trim();
+  const model = RETIRED_MODELS[rawModel] || rawModel;
+
   return {
     apiKey: (localData.apiKey || '').trim(),
     proxyAuthToken: (localData.proxyAuthToken || '').trim(),
     proxyUrl: (syncData.proxyUrl || '').trim().replace(/\/+$/, ''),
-    model: (syncData.model || DEFAULT_MODEL).trim(),
+    model,
     tonePreset: syncData.tonePreset || 'auto',
     userName: (syncData.userName || '').trim(),
     tokenBudget: Number(syncData.tokenBudget) || 12000,
@@ -357,8 +363,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const stream = !settings.nonStreamingDebug;
       const requestBody = {
         model: settings.model || DEFAULT_MODEL,
-        max_tokens: 1024,
-        temperature: 0.4,
+        max_tokens: 2048,
         stream,
         system: systemPrompt,
         messages: [{ role: 'user', content: userContent }]

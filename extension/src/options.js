@@ -5,12 +5,15 @@
 
 const DEFAULTS = {
   proxyUrl: '',
-  model: 'claude-sonnet-4-5',
+  model: 'claude-sonnet-5-5',
   userName: '',
   tonePreset: 'auto',
   speechLang: 'en-US',
   tokenBudget: 12000,
   nonStreamingDebug: false
+};
+const RETIRED_MODELS = {
+  'claude-sonnet-4-5': 'claude-sonnet-5-5'
 };
 
 const form = document.getElementById('options-form');
@@ -80,7 +83,8 @@ async function loadOptions() {
   apiKeyInput.value = localData.apiKey || '';
   proxyAuthTokenInput.value = localData.proxyAuthToken || '';
   proxyUrlInput.value = syncData.proxyUrl || '';
-  modelInput.value = syncData.model || DEFAULTS.model;
+  const rawModel = (syncData.model || DEFAULTS.model).trim();
+  modelInput.value = RETIRED_MODELS[rawModel] || rawModel;
   userNameInput.value = syncData.userName || '';
   tonePresetSelect.value = syncData.tonePreset || DEFAULTS.tonePreset;
   speechLangSelect.value = syncData.speechLang || DEFAULTS.speechLang;
